@@ -3,7 +3,8 @@
 // Day별로 나눠서 "외우기 → 4지선다 테스트", 전체 랜덤 테스트, 오답 노트.
 //
 // words.json 형식:        [영단어, 품사 코드, 뜻, (사용 안 함)]
-// collocations.json 형식: [표현, 전치사, 품사, 뜻, 출처 코드, 기출 횟수]
+// collocations.json 형식: [표현, 전치사, 품사, 뜻, 출처 코드, 기출 횟수, 같이 쓸 수 있는 다른 전치사[]]
+// 콜로케이션은 Part 5 대비용이라 뜻 대신 전치사를 가리고, 테스트도 빈칸에 들어갈 전치사를 고른다.
 
 const QUIZ_MAX = 20; // 오답 노트·랜덤 테스트 문항 수 (Day 테스트는 그 Day 항목 전부)
 const POS_KO = {
@@ -42,12 +43,18 @@ const DECKS = {
     id: 'w', name: '토익 단어', unit: '단어', file: 'words.json', partCount: 60,
     desc: '토익 빈출 단어',
     parse: ([en, pos, ko]) => ({ en, pos, ko }),
+    hideLabel: '뜻을',
     store: makeStore(''),
   },
   c: {
     id: 'c', name: '콜로케이션', unit: '표현', file: 'collocations.json', partCount: 17,
     desc: '전치사와 짝을 이루는 표현 (comply with, eligible for …)',
-    parse: ([en, prep, pos, ko, src, cnt]) => ({ en, pos, ko, cnt }),
+    parse: ([en, prep, pos, ko, src, cnt, alt = []]) => ({
+      en, prep, pos, ko, cnt, alt,
+      head: en.split(' ').map((t) => (t === prep ? '___' : t)).join(' '), // comply ___
+    }),
+    prepMode: true, // 전치사 가리기 + 전치사 고르기 테스트
+    hideLabel: '전치사를',
     store: makeStore('c_'),
   },
 };
@@ -59,7 +66,15 @@ function setupDeck(deck, data) {
   deck.parts = Array.from({ length: deck.partCount }, (_, i) =>
     deck.words.slice(Math.round((i * n) / deck.partCount), Math.round(((i + 1) * n) / deck.partCount)));
   deck.parts.forEach((p, i) => p.forEach((w) => (w.day = i + 1)));
+  if (deck.prepMode) {
+    // 같은 빈칸(agree ___)에 들어갈 수 있는 전치사는 모두 정답 후보라 오답 보기에서 뺀다
+    const byHead = {};
+    deck.words.forEach((w) => (byHead[w.head] = byHead[w.head] || []).push(w.prep));
+    deck.words.forEach((w) => (w.valid = new Set([...byHead[w.head], ...w.alt])));
+  }
 }
+
+const PREP_POOL = ['to', 'for', 'with', 'on', 'in', 'of', 'from', 'about', 'at', 'by', 'into', 'over'];
 
 // ---------- 유틸 ----------
 const app = document.getElementById('app');
@@ -81,6 +96,8 @@ const bar = (p) => `<div class="bar"><div style="width:${p}%"></div></div>`;
 const header = (backHref, backLabel, title, right = '') =>
   `<header class="top"><a class="back" href="${backHref}">‹ ${esc(backLabel)}</a><span class="title">${esc(title)}</span><span class="right">${right}</span></header>`;
 const base = () => `#/${D.id}`; // 지금 덱의 주소 앞부분
+// comply ___ 의 빈칸 자리에 html 을 넣는다
+const headHtml = (w, html) => esc(w.head).replace('___', html);
 const examTag = (w) => (w.cnt ? `<span class="gtag">기출 ${w.cnt}회</span>` : '');
 // 덱 단위어 + 조사: 받침에 맞춰 은/는, 이/가, 을/를을 고른다 (단어를, 표현을)
 const U = (josa) => {
@@ -201,15 +218,15 @@ function renderDay(d) {
     </div>
     <a class="step" href="${base()}/day/${d}/words">
       <span class="num">1</span>
-      <span><b>${D.unit} 외우기</b><small>뜻을 가려두고, 탭해서 확인해요</small></span>
+      <span><b>${D.unit} 외우기</b><small>${D.hideLabel} 가려두고, 탭해서 확인해요</small></span>
       <span class="chev">›</span>
     </a>
     <a class="step" href="${base()}/day/${d}/quiz">
       <span class="num">2</span>
-      <span><b>4지선다 테스트</b><small>${words.length}문제 · 틀린 ${U('은')} 오답 노트로</small></span>
+      <span><b>4지선다 테스트</b><small>${words.length}문제 · ${D.prepMode ? '빈칸에 들어갈 전치사 고르기' : `틀린 ${U('은')} 오답 노트로`}</small></span>
       <span class="chev">›</span>
     </a>
-    <p class="preview muted small">${words.slice(0, 6).map((w) => esc(w.en)).join(', ')} …</p>
+    <p class="preview muted small">${words.slice(0, 6).map((w) => esc(D.prepMode ? w.head : w.en)).join(', ')} …</p>
     <div class="two">
       ${d > 1 ? `<a class="btn" href="${base()}/day/${d - 1}">‹ Day ${d - 1}</a>` : '<span></span>'}
       ${d < D.parts.length ? `<a class="btn" href="${base()}/day/${d + 1}">Day ${d + 1} ›</a>` : '<span></span>'}
@@ -224,8 +241,10 @@ function wordRow(w, { showDay = false, open = false } = {}) {
   return `<li data-en="${esc(w.en)}">
     <input type="checkbox" class="known" aria-label="외움" ${s.known.has(w.en) ? 'checked' : ''}>
     <div class="txt">
-      <div><span class="w">${esc(w.en)}</span><span class="p">${esc(posLabel(w.pos))}</span>${examTag(w)}${s.wrong.has(w.en) ? '<span class="x">오답</span>' : ''}${day}</div>
-      <div class="m${open ? '' : ' covered'}">${esc(w.ko)}</div>
+      <div><span class="w">${D.prepMode ? headHtml(w, `<span class="pp hid${open ? '' : ' covered'}">${esc(w.prep)}</span>`) : esc(w.en)}</span><span class="p">${esc(posLabel(w.pos))}</span>${examTag(w)}${s.wrong.has(w.en) ? '<span class="x">오답</span>' : ''}${day}</div>
+      ${D.prepMode
+        ? `<div class="m">${esc(w.ko)}</div>`
+        : `<div class="m hid${open ? '' : ' covered'}">${esc(w.ko)}</div>`}
     </div>
   </li>`;
 }
@@ -234,7 +253,7 @@ function bindWordList(onChange) {
   const s = D.store;
   $$('#wordList li').forEach((li) => {
     const en = li.dataset.en;
-    const m = li.querySelector('.m');
+    const m = li.querySelector('.hid');
     li.querySelector('.txt').addEventListener('click', () => m.classList.toggle('covered'));
     li.querySelector('.known').addEventListener('change', (e) => {
       if (e.target.checked) { s.known.add(en); s.wrong.delete(en); }
@@ -249,13 +268,13 @@ function renderWords(d) {
   const words = D.parts[d - 1];
   app.innerHTML = `
     ${header(`${base()}/day/${d}`, `Day ${d}`, `${D.unit} 외우기`, `<button class="mini" id="toggleAll">모두 보기</button>`)}
-    <p class="muted small">${U('을')} 탭하면 뜻이 보여요. 외운 ${U('은')} 체크하세요. <b id="kc">${knownCount(words)}/${words.length}</b></p>
+    <p class="muted small">${U('을')} 탭하면 ${D.prepMode ? '전치사가' : '뜻이'} 보여요. 외운 ${U('은')} 체크하세요. <b id="kc">${knownCount(words)}/${words.length}</b></p>
     <ul id="wordList">${words.map((w) => wordRow(w)).join('')}</ul>
     <a class="btn primary" href="${base()}/day/${d}/quiz">테스트 보러 가기 ›</a>
   `;
   bindWordList(() => { $('#kc').textContent = `${knownCount(words)}/${words.length}`; });
   $('#toggleAll').addEventListener('click', (e) => {
-    const ms = $$('#wordList .m');
+    const ms = $$('#wordList .hid');
     const anyCovered = ms.some((m) => m.classList.contains('covered'));
     ms.forEach((m) => m.classList.toggle('covered', !anyCovered));
     e.target.textContent = anyCovered ? '모두 가리기' : '모두 보기';
@@ -281,7 +300,14 @@ function renderWrong() {
 // 이전/다음으로 오가도 그대로 유지되고, 화면을 나가면(라우트 변경) 새로 시작한다.
 let quiz = null;
 
+// 정답: 단어 덱은 단어 객체, 콜로케이션은 전치사 문자열
+const answerOf = (w) => (D.prepMode ? w.prep : w);
+
 function makeOptions(w) {
+  if (D.prepMode) {
+    const wrong = shuffle(PREP_POOL.filter((p) => !w.valid.has(p))).slice(0, 3);
+    return shuffle([w.prep, ...wrong]);
+  }
   // 오답 보기: 같은 품사 우선, 뜻이 같은 항목 제외
   const pool = D.words.filter((x) => x.en !== w.en && x.ko !== w.ko);
   const distractors = shuffle(pool.filter((x) => x.pos === w.pos)).slice(0, 3);
@@ -304,7 +330,7 @@ function startQuiz({ words, day = null, wrongNote = false, random = false, retry
   renderQuestion();
 }
 
-const isCorrect = (i) => quiz.answers[i] != null && quiz.options[i][quiz.answers[i]] === quiz.list[i];
+const isCorrect = (i) => quiz.answers[i] != null && quiz.options[i][quiz.answers[i]] === answerOf(quiz.list[i]);
 const quizScore = () => quiz.list.reduce((s, _, i) => s + (isCorrect(i) ? 1 : 0), 0);
 const firstUnanswered = () => quiz.answers.indexOf(null);
 
@@ -325,7 +351,7 @@ function renderQuestion() {
   const opts = options[idx];
   const picked = quiz.answers[idx];
   const answered = picked != null;
-  const rev = prefs.rev;
+  const rev = prefs.rev && !D.prepMode;
   const [bh, bl] = quizBack();
   const isLast = idx === list.length - 1;
   const left = quiz.answers.filter((a) => a == null).length;
@@ -343,29 +369,33 @@ function renderQuestion() {
     ${header(bh, bl, `${idx + 1} / ${list.length}`, `<span class="muted">정답 ${quizScore()}</span>`)}
     <div class="dots">${dots}</div>
     <div class="qcard">
-      <div class="qword">${esc(rev ? w.ko : w.en)}</div>
-      <div class="p">${esc(posLabel(w.pos))}</div>
+      ${D.prepMode
+        ? `<div class="qword">${headHtml(w, `<span class="qblank">${answered ? esc(w.prep) : '&nbsp;'}</span>`)}</div>
+           <div class="p">${esc(posLabel(w.pos))} · ${esc(w.ko)}</div>`
+        : `<div class="qword">${esc(rev ? w.ko : w.en)}</div>
+           <div class="p">${esc(posLabel(w.pos))}</div>`}
     </div>
     <div class="choices">
       ${opts.map((o, i) => {
         let cls = '';
-        if (answered && o === w) cls = 'correct';
+        if (answered && o === answerOf(w)) cls = 'correct';
         else if (answered && i === picked) cls = 'wrong';
-        return `<button data-i="${i}" class="${cls}" ${answered ? 'disabled' : ''}>${esc(rev ? o.en : o.ko)}</button>`;
+        const label = D.prepMode ? o : rev ? o.en : o.ko;
+        return `<button data-i="${i}" class="${cls}" ${answered ? 'disabled' : ''}>${esc(label)}</button>`;
       }).join('')}
     </div>
     <div class="qnav">
       <button class="btn" id="prev" ${idx === 0 ? 'disabled' : ''}>‹ 이전</button>
       <button class="btn${answered ? ' primary' : ''}" id="next">${nextLabel}</button>
     </div>
-    <label class="toggle"><input type="checkbox" id="rev" ${rev ? 'checked' : ''}> 뜻 보고 ${D.unit} 고르기</label>
+    ${D.prepMode ? '' : `<label class="toggle"><input type="checkbox" id="rev" ${rev ? 'checked' : ''}> 뜻 보고 ${D.unit} 고르기</label>`}
   `;
 
   $$('.choices button').forEach((b) => b.addEventListener('click', () => answer(Number(b.dataset.i))));
   $$('.dot').forEach((d) => d.addEventListener('click', () => goQuestion(Number(d.dataset.i))));
   $('#prev').addEventListener('click', () => goQuestion(idx - 1));
   $('#next').addEventListener('click', nextQuestion);
-  $('#rev').addEventListener('change', (e) => {
+  if (!D.prepMode) $('#rev').addEventListener('change', (e) => {
     prefs.rev = e.target.checked;
     prefs.save();
     renderQuestion();

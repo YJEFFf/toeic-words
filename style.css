@@ -170,3 +170,8 @@ button { font: inherit; color: #111; cursor: pointer; }
 .deck .ddesc { font-size: 14px; color: #888; }
 .deck .dprog { font-size: 14px; color: #333; margin-top: 8px; }
 .gtag { font-size: 11px; color: #b5651d; margin-left: 6px; border: 1px solid #f0d9c4; border-radius: 4px; padding: 0 4px; }
+
+/* 콜로케이션: 전치사 가리기 / 빈칸 */
+.pp { border-bottom: 2px solid #111; padding: 0 2px; }
+.pp.covered { color: transparent; background: #f2f2f2; border-bottom-color: #ccc; border-radius: 3px 3px 0 0; display: inline-block; min-width: 40px; }
+.qblank { display: inline-block; min-width: 64px; border-bottom: 3px solid #111; margin: 0 4px; }
