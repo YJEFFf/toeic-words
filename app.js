@@ -1,33 +1,65 @@
 // 토익 단어 암기 PWA
-// words.json 형식: [영단어, 품사, 뜻, (사용 안 함)]
-// 전체 단어를 Day 1~60(약 20개씩)으로 나눠서 "단어 외우기 → 4지선다 테스트" 순서로 공부한다.
+// 첫 화면에서 "단어"와 "콜로케이션(전치사 짝꿍)" 중 하나를 고르고, 둘 다 같은 방식으로 공부한다:
+// Day별로 나눠서 "외우기 → 4지선다 테스트", 전체 랜덤 테스트, 오답 노트.
+//
+// words.json 형식:        [영단어, 품사 코드, 뜻, (사용 안 함)]
+// collocations.json 형식: [표현, 전치사, 품사, 뜻, 출처 코드, 기출 횟수]
 
-const PART_COUNT = 60;
-const QUIZ_MAX = 20; // 오답 노트·랜덤 테스트 문항 수 (Day 테스트는 그 Day 단어 전부)
+const QUIZ_MAX = 20; // 오답 노트·랜덤 테스트 문항 수 (Day 테스트는 그 Day 항목 전부)
 const POS_KO = {
   n: '명사', v: '동사', adj: '형용사', adv: '부사', phr: '구',
   conj: '접속사', prep: '전치사', 'n/v': '명사/동사', 'adj/n': '형용사/명사', 'v/n': '동사/명사',
 };
 
-let WORDS = [];
-let PARTS = []; // PARTS[i] = Day i+1 의 단어 배열
-
 // ---------- 저장 ----------
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const store = {
-  known: new Set(load('known', [])),
-  wrong: new Set(load('wrong', [])),
-  best: load('best', {}),          // { dayNumber: 최고 점수(맞힌 개수) }
-  lastDay: load('lastDay', null),
-  rev: load('reverseQ', false),
-  save() {
-    localStorage.setItem('known', JSON.stringify([...this.known]));
-    localStorage.setItem('wrong', JSON.stringify([...this.wrong]));
-    localStorage.setItem('best', JSON.stringify(this.best));
-    localStorage.setItem('lastDay', JSON.stringify(this.lastDay));
-    localStorage.setItem('reverseQ', JSON.stringify(this.rev));
+
+// 학습 기록은 덱마다 따로 저장한다. 단어 덱은 예전 키를 그대로 써서 기존 기록을 유지한다.
+function makeStore(prefix) {
+  const key = (k) => prefix + k;
+  return {
+    known: new Set(load(key('known'), [])),
+    wrong: new Set(load(key('wrong'), [])),
+    best: load(key('best'), {}),          // { dayNumber: 최고 점수(맞힌 개수) }
+    lastDay: load(key('lastDay'), null),
+    save() {
+      localStorage.setItem(key('known'), JSON.stringify([...this.known]));
+      localStorage.setItem(key('wrong'), JSON.stringify([...this.wrong]));
+      localStorage.setItem(key('best'), JSON.stringify(this.best));
+      localStorage.setItem(key('lastDay'), JSON.stringify(this.lastDay));
+    },
+  };
+}
+
+const prefs = {
+  rev: load('reverseQ', false), // 뜻 보고 영어 고르기 (두 덱 공통)
+  save() { localStorage.setItem('reverseQ', JSON.stringify(this.rev)); },
+};
+
+// ---------- 덱 ----------
+const DECKS = {
+  w: {
+    id: 'w', name: '토익 단어', unit: '단어', file: 'words.json', partCount: 60,
+    desc: '토익 빈출 단어',
+    parse: ([en, pos, ko]) => ({ en, pos, ko }),
+    store: makeStore(''),
+  },
+  c: {
+    id: 'c', name: '콜로케이션', unit: '표현', file: 'collocations.json', partCount: 17,
+    desc: '전치사와 짝을 이루는 표현 (comply with, eligible for …)',
+    parse: ([en, prep, pos, ko, src, cnt]) => ({ en, pos, ko, cnt }),
+    store: makeStore('c_'),
   },
 };
+let D = DECKS.w; // 지금 보고 있는 덱
+
+function setupDeck(deck, data) {
+  deck.words = data.map(deck.parse);
+  const n = deck.words.length;
+  deck.parts = Array.from({ length: deck.partCount }, (_, i) =>
+    deck.words.slice(Math.round((i * n) / deck.partCount), Math.round(((i + 1) * n) / deck.partCount)));
+  deck.parts.forEach((p, i) => p.forEach((w) => (w.day = i + 1)));
+}
 
 // ---------- 유틸 ----------
 const app = document.getElementById('app');
@@ -43,28 +75,44 @@ const shuffle = (arr) => {
   return a;
 };
 const posLabel = (p) => POS_KO[p] || p;
-const knownCount = (words) => words.filter((w) => store.known.has(w.en)).length;
+const knownCount = (words, s = D.store) => words.filter((w) => s.known.has(w.en)).length;
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 const bar = (p) => `<div class="bar"><div style="width:${p}%"></div></div>`;
 const header = (backHref, backLabel, title, right = '') =>
   `<header class="top"><a class="back" href="${backHref}">‹ ${esc(backLabel)}</a><span class="title">${esc(title)}</span><span class="right">${right}</span></header>`;
+const base = () => `#/${D.id}`; // 지금 덱의 주소 앞부분
+const examTag = (w) => (w.cnt ? `<span class="gtag">기출 ${w.cnt}회</span>` : '');
+// 덱 단위어 + 조사: 받침에 맞춰 은/는, 이/가, 을/를을 고른다 (단어를, 표현을)
+const U = (josa) => {
+  const code = D.unit.charCodeAt(D.unit.length - 1) - 0xac00;
+  const batchim = code >= 0 && code % 28 !== 0;
+  const pair = { 은: ['은', '는'], 이: ['이', '가'], 을: ['을', '를'] }[josa];
+  return D.unit + (batchim ? pair[0] : pair[1]);
+};
 
-// ---------- 라우터 (#/day/3/words 형태) ----------
+// ---------- 라우터 (#/w/day/3/words, #/c/random 형태) ----------
 function route() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  let parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   window.scrollTo(0, 0);
   if (quiz) { clearTimeout(quiz.timer); quiz = null; } // 화면을 나가면 테스트 상태 초기화
 
+  // 예전 주소(#/day/3 등)는 단어 덱으로
+  if (['day', 'random', 'wrong'].includes(parts[0])) return (location.hash = `#/w/${parts.join('/')}`);
+  if (!DECKS[parts[0]]) return renderSelect();
+  D = DECKS[parts[0]];
+  parts = parts.slice(1);
+  const s = D.store;
+
   if (parts[0] === 'day') {
     const d = Number(parts[1]);
-    if (!(d >= 1 && d <= PARTS.length)) return (location.hash = '#/');
-    store.lastDay = d;
-    store.save();
+    if (!(d >= 1 && d <= D.parts.length)) return (location.hash = base());
+    s.lastDay = d;
+    s.save();
     if (parts[2] === 'words') return renderWords(d);
-    if (parts[2] === 'quiz') return startQuiz({ words: PARTS[d - 1], day: d });
+    if (parts[2] === 'quiz') return startQuiz({ words: D.parts[d - 1], day: d });
     return renderDay(d);
   }
-  if (parts[0] === 'random') return startQuiz({ words: WORDS, random: true });
+  if (parts[0] === 'random') return startQuiz({ words: D.words, random: true });
   if (parts[0] === 'wrong') {
     if (parts[1] === 'quiz') return startQuiz({ words: wrongWords(), wrongNote: true });
     return renderWrong();
@@ -73,18 +121,40 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-const wrongWords = () => WORDS.filter((w) => store.wrong.has(w.en));
+const wrongWords = () => D.words.filter((w) => D.store.wrong.has(w.en));
 
-// ---------- 홈 ----------
+// ---------- 첫 화면: 덱 고르기 ----------
+function renderSelect() {
+  const card = (deck) => {
+    const k = knownCount(deck.words, deck.store);
+    const n = deck.words.length;
+    return `<a class="deck" href="#/${deck.id}">
+      <span class="dname">${esc(deck.name)} <span class="chev">›</span></span>
+      <span class="ddesc">${esc(deck.desc)} · ${n.toLocaleString()}개</span>
+      <span class="dprog">외운 ${deck.unit} <b>${k}</b> / ${n.toLocaleString()}</span>
+      ${bar(pct(k, n))}
+    </a>`;
+  };
+  app.innerHTML = `
+    <h1>토익 단어</h1>
+    <p class="muted">무엇을 공부할까요?</p>
+    ${card(DECKS.w)}
+    ${card(DECKS.c)}
+  `;
+}
+
+// ---------- 덱 홈 ----------
 function renderHome() {
-  const known = knownCount(WORDS);
-  const cont = store.lastDay || 1;
-  const tiles = PARTS.map((words, i) => {
+  const s = D.store;
+  const known = knownCount(D.words);
+  const cont = s.lastDay || 1;
+  const perDay = Math.round(D.words.length / D.parts.length);
+  const tiles = D.parts.map((words, i) => {
     const d = i + 1;
     const k = knownCount(words);
     const done = k === words.length;
-    const best = store.best[d];
-    return `<a class="tile${done ? ' done' : ''}${d === store.lastDay ? ' current' : ''}" href="#/day/${d}">
+    const best = s.best[d];
+    return `<a class="tile${done ? ' done' : ''}${d === s.lastDay ? ' current' : ''}" href="${base()}/day/${d}">
       <span class="tday">Day ${d}</span>
       <span class="tsub">${done ? '완료 ✓' : `${k}/${words.length}`}</span>
       ${bar(pct(k, words.length))}
@@ -93,25 +163,25 @@ function renderHome() {
   }).join('');
 
   app.innerHTML = `
-    <h1>토익 단어</h1>
+    ${header('#/', '처음으로', D.name)}
     <div class="summary">
-      <div>외운 단어 <b>${known}</b> / ${WORDS.length} <span class="muted">(${pct(known, WORDS.length)}%)</span></div>
-      ${bar(pct(known, WORDS.length))}
+      <div>외운 ${D.unit} <b>${known}</b> / ${D.words.length} <span class="muted">(${pct(known, D.words.length)}%)</span></div>
+      ${bar(pct(known, D.words.length))}
     </div>
-    <a class="btn primary" href="#/day/${cont}">${store.lastDay ? '이어서 하기' : '시작하기'} · Day ${cont} ›</a>
-    <a class="btn" href="#/random">전체 랜덤 테스트 <span class="muted">${QUIZ_MAX}문제</span></a>
-    <a class="btn" href="#/wrong">오답 노트 <b>${store.wrong.size}</b></a>
-    <h2>Day 선택 <span class="muted small">하루 약 20단어</span></h2>
+    <a class="btn primary" href="${base()}/day/${cont}">${s.lastDay ? '이어서 하기' : '시작하기'} · Day ${cont} ›</a>
+    <a class="btn" href="${base()}/random">전체 랜덤 테스트 <span class="muted">${QUIZ_MAX}문제</span></a>
+    <a class="btn" href="${base()}/wrong">오답 노트 <b>${s.wrong.size}</b></a>
+    <h2>Day 선택 <span class="muted small">하루 약 ${perDay}${D.unit === '단어' ? '단어' : '개'}</span></h2>
     <div class="grid">${tiles}</div>
-    <button class="link danger" id="reset">학습 기록 초기화</button>
+    <button class="link danger" id="reset">${D.name} 학습 기록 초기화</button>
   `;
   $('#reset').addEventListener('click', () => {
-    if (!confirm('외운 단어, 오답 노트, 테스트 점수를 모두 지울까요?')) return;
-    store.known.clear();
-    store.wrong.clear();
-    store.best = {};
-    store.lastDay = null;
-    store.save();
+    if (!confirm(`${D.name}의 외운 ${D.unit}, 오답 노트, 테스트 점수를 모두 지울까요?`)) return;
+    s.known.clear();
+    s.wrong.clear();
+    s.best = {};
+    s.lastDay = null;
+    s.save();
     renderHome();
   });
   const cur = $('.tile.current');
@@ -121,90 +191,88 @@ function renderHome() {
 
 // ---------- Day ----------
 function renderDay(d) {
-  const words = PARTS[d - 1];
+  const words = D.parts[d - 1];
   const k = knownCount(words);
-  const best = store.best[d];
+  const best = D.store.best[d];
   app.innerHTML = `
-    ${header('#/', '홈', `Day ${d}`)}
+    ${header(base(), D.name, `Day ${d}`)}
     <div class="summary">
-      <div>외운 단어 <b>${k}</b> / ${words.length} · 테스트 최고 <b>${best != null ? `${best}/${words.length}` : '–'}</b></div>
+      <div>외운 ${D.unit} <b>${k}</b> / ${words.length} · 테스트 최고 <b>${best != null ? `${best}/${words.length}` : '–'}</b></div>
       ${bar(pct(k, words.length))}
     </div>
-    <a class="step" href="#/day/${d}/words">
+    <a class="step" href="${base()}/day/${d}/words">
       <span class="num">1</span>
-      <span><b>단어 외우기</b><small>뜻을 가려두고, 탭해서 확인해요</small></span>
+      <span><b>${D.unit} 외우기</b><small>뜻을 가려두고, 탭해서 확인해요</small></span>
       <span class="chev">›</span>
     </a>
-    <a class="step" href="#/day/${d}/quiz">
+    <a class="step" href="${base()}/day/${d}/quiz">
       <span class="num">2</span>
-      <span><b>4지선다 테스트</b><small>${words.length}문제 · 틀린 단어는 오답 노트로</small></span>
+      <span><b>4지선다 테스트</b><small>${words.length}문제 · 틀린 ${U('은')} 오답 노트로</small></span>
       <span class="chev">›</span>
     </a>
     <p class="preview muted small">${words.slice(0, 6).map((w) => esc(w.en)).join(', ')} …</p>
     <div class="two">
-      ${d > 1 ? `<a class="btn" href="#/day/${d - 1}">‹ Day ${d - 1}</a>` : '<span></span>'}
-      ${d < PARTS.length ? `<a class="btn" href="#/day/${d + 1}">Day ${d + 1} ›</a>` : '<span></span>'}
+      ${d > 1 ? `<a class="btn" href="${base()}/day/${d - 1}">‹ Day ${d - 1}</a>` : '<span></span>'}
+      ${d < D.parts.length ? `<a class="btn" href="${base()}/day/${d + 1}">Day ${d + 1} ›</a>` : '<span></span>'}
     </div>
   `;
 }
 
-// ---------- 단어 목록 (뜻 가림) ----------
+// ---------- 목록 (뜻 가림) ----------
 function wordRow(w, { showDay = false, open = false } = {}) {
+  const s = D.store;
   const day = showDay ? `<span class="dtag">Day ${w.day}</span>` : '';
   return `<li data-en="${esc(w.en)}">
-    <input type="checkbox" class="known" aria-label="외움" ${store.known.has(w.en) ? 'checked' : ''}>
+    <input type="checkbox" class="known" aria-label="외움" ${s.known.has(w.en) ? 'checked' : ''}>
     <div class="txt">
-      <div><span class="w">${esc(w.en)}</span><span class="p">${esc(posLabel(w.pos))}</span>${store.wrong.has(w.en) ? '<span class="x">오답</span>' : ''}${day}</div>
+      <div><span class="w">${esc(w.en)}</span><span class="p">${esc(posLabel(w.pos))}</span>${examTag(w)}${s.wrong.has(w.en) ? '<span class="x">오답</span>' : ''}${day}</div>
       <div class="m${open ? '' : ' covered'}">${esc(w.ko)}</div>
     </div>
   </li>`;
 }
 
 function bindWordList(onChange) {
+  const s = D.store;
   $$('#wordList li').forEach((li) => {
     const en = li.dataset.en;
     const m = li.querySelector('.m');
     li.querySelector('.txt').addEventListener('click', () => m.classList.toggle('covered'));
     li.querySelector('.known').addEventListener('change', (e) => {
-      if (e.target.checked) { store.known.add(en); store.wrong.delete(en); }
-      else store.known.delete(en);
-      store.save();
+      if (e.target.checked) { s.known.add(en); s.wrong.delete(en); }
+      else s.known.delete(en);
+      s.save();
       onChange && onChange();
     });
   });
 }
 
 function renderWords(d) {
-  const words = PARTS[d - 1];
-  const draw = () => {
-    const k = knownCount(words);
-    app.innerHTML = `
-      ${header(`#/day/${d}`, `Day ${d}`, '단어 외우기', `<button class="mini" id="toggleAll">모두 보기</button>`)}
-      <p class="muted small">단어를 탭하면 뜻이 보여요. 외운 단어는 체크하세요. <b id="kc">${k}/${words.length}</b></p>
-      <ul id="wordList">${words.map((w) => wordRow(w)).join('')}</ul>
-      <a class="btn primary" href="#/day/${d}/quiz">테스트 보러 가기 ›</a>
-    `;
-    bindWordList(() => { $('#kc').textContent = `${knownCount(words)}/${words.length}`; });
-    $('#toggleAll').addEventListener('click', (e) => {
-      const ms = $$('#wordList .m');
-      const anyCovered = ms.some((m) => m.classList.contains('covered'));
-      ms.forEach((m) => m.classList.toggle('covered', !anyCovered));
-      e.target.textContent = anyCovered ? '모두 가리기' : '모두 보기';
-    });
-  };
-  draw();
+  const words = D.parts[d - 1];
+  app.innerHTML = `
+    ${header(`${base()}/day/${d}`, `Day ${d}`, `${D.unit} 외우기`, `<button class="mini" id="toggleAll">모두 보기</button>`)}
+    <p class="muted small">${U('을')} 탭하면 뜻이 보여요. 외운 ${U('은')} 체크하세요. <b id="kc">${knownCount(words)}/${words.length}</b></p>
+    <ul id="wordList">${words.map((w) => wordRow(w)).join('')}</ul>
+    <a class="btn primary" href="${base()}/day/${d}/quiz">테스트 보러 가기 ›</a>
+  `;
+  bindWordList(() => { $('#kc').textContent = `${knownCount(words)}/${words.length}`; });
+  $('#toggleAll').addEventListener('click', (e) => {
+    const ms = $$('#wordList .m');
+    const anyCovered = ms.some((m) => m.classList.contains('covered'));
+    ms.forEach((m) => m.classList.toggle('covered', !anyCovered));
+    e.target.textContent = anyCovered ? '모두 가리기' : '모두 보기';
+  });
 }
 
 // ---------- 오답 노트 ----------
 function renderWrong() {
   const words = wrongWords();
   app.innerHTML = `
-    ${header('#/', '홈', '오답 노트', `<span class="muted">${words.length}개</span>`)}
+    ${header(base(), D.name, '오답 노트', `<span class="muted">${words.length}개</span>`)}
     ${words.length
-      ? `<a class="btn primary" href="#/wrong/quiz">오답 테스트 (${Math.min(words.length, QUIZ_MAX)}문제) ›</a>
+      ? `<a class="btn primary" href="${base()}/wrong/quiz">오답 테스트 (${Math.min(words.length, QUIZ_MAX)}문제) ›</a>
          <p class="muted small">테스트에서 맞히거나 체크하면 오답 노트에서 빠져요.</p>
          <ul id="wordList">${words.map((w) => wordRow(w, { showDay: true })).join('')}</ul>`
-      : '<p class="empty">틀린 단어가 없어요 👍</p>'}
+      : `<p class="empty">틀린 ${U('이')} 없어요 👍</p>`}
   `;
   bindWordList();
 }
@@ -215,8 +283,8 @@ function renderWrong() {
 let quiz = null;
 
 function makeOptions(w) {
-  // 오답 보기: 같은 품사 우선, 뜻이 같은 단어 제외
-  const pool = WORDS.filter((x) => x.en !== w.en && x.ko !== w.ko);
+  // 오답 보기: 같은 품사 우선, 뜻이 같은 항목 제외
+  const pool = D.words.filter((x) => x.en !== w.en && x.ko !== w.ko);
   const distractors = shuffle(pool.filter((x) => x.pos === w.pos)).slice(0, 3);
   if (distractors.length < 3) distractors.push(...shuffle(pool.filter((x) => !distractors.includes(x))).slice(0, 3 - distractors.length));
   return shuffle([w, ...distractors]);
@@ -231,7 +299,7 @@ function startQuiz({ words, day = null, wrongNote = false, random = false, retry
     idx: 0, day, wrongNote, random, retry, timer: null,
   };
   if (!list.length) {
-    app.innerHTML = `${header('#/wrong', '오답 노트', '오답 테스트')}<p class="empty">테스트할 단어가 없어요.</p>`;
+    app.innerHTML = `${header(`${base()}/wrong`, '오답 노트', '오답 테스트')}<p class="empty">테스트할 ${U('이')} 없어요.</p>`;
     return;
   }
   renderQuestion();
@@ -242,8 +310,8 @@ const quizScore = () => quiz.list.reduce((s, _, i) => s + (isCorrect(i) ? 1 : 0)
 const firstUnanswered = () => quiz.answers.indexOf(null);
 
 function quizBack() {
-  if (quiz.day) return [`#/day/${quiz.day}`, `Day ${quiz.day}`];
-  return quiz.random ? ['#/', '홈'] : ['#/wrong', '오답 노트'];
+  if (quiz.day) return [`${base()}/day/${quiz.day}`, `Day ${quiz.day}`];
+  return quiz.random ? [base(), D.name] : [`${base()}/wrong`, '오답 노트'];
 }
 
 function goQuestion(i) {
@@ -258,7 +326,7 @@ function renderQuestion() {
   const opts = options[idx];
   const picked = quiz.answers[idx];
   const answered = picked != null;
-  const rev = store.rev;
+  const rev = prefs.rev;
   const [bh, bl] = quizBack();
   const isLast = idx === list.length - 1;
   const left = quiz.answers.filter((a) => a == null).length;
@@ -291,7 +359,7 @@ function renderQuestion() {
       <button class="btn" id="prev" ${idx === 0 ? 'disabled' : ''}>‹ 이전</button>
       <button class="btn${answered ? ' primary' : ''}" id="next">${nextLabel}</button>
     </div>
-    <label class="toggle"><input type="checkbox" id="rev" ${rev ? 'checked' : ''}> 뜻 보고 단어 고르기</label>
+    <label class="toggle"><input type="checkbox" id="rev" ${rev ? 'checked' : ''}> 뜻 보고 ${D.unit} 고르기</label>
   `;
 
   $$('.choices button').forEach((b) => b.addEventListener('click', () => answer(Number(b.dataset.i))));
@@ -299,26 +367,27 @@ function renderQuestion() {
   $('#prev').addEventListener('click', () => goQuestion(idx - 1));
   $('#next').addEventListener('click', nextQuestion);
   $('#rev').addEventListener('change', (e) => {
-    store.rev = e.target.checked;
-    store.save();
+    prefs.rev = e.target.checked;
+    prefs.save();
     renderQuestion();
   });
 }
 
 function answer(i) {
+  const s = D.store;
   const idx = quiz.idx;
   if (quiz.answers[idx] != null) return;
   quiz.answers[idx] = i;
   const w = quiz.list[idx];
   const correct = isCorrect(idx);
   if (correct) {
-    store.known.add(w.en);
-    store.wrong.delete(w.en);
+    s.known.add(w.en);
+    s.wrong.delete(w.en);
   } else {
-    store.known.delete(w.en);
-    store.wrong.add(w.en);
+    s.known.delete(w.en);
+    s.wrong.add(w.en);
   }
-  store.save();
+  s.save();
   renderQuestion();
   // 맞히면 자동으로 다음 문제(아직 안 푼 문제가 있을 때만), 틀리면 정답 확인 후 직접 넘김
   if (correct && idx < quiz.list.length - 1) {
@@ -337,15 +406,16 @@ function nextQuestion() {
 
 function renderResult() {
   clearTimeout(quiz.timer);
+  const s = D.store;
   const { list, day, random, retry } = quiz;
   const score = quizScore();
   const wrongs = list.filter((_, i) => !isCorrect(i));
   const total = list.length;
-  if (day && !retry) store.best[day] = Math.max(store.best[day] ?? 0, score);
-  store.save();
+  if (day && !retry) s.best[day] = Math.max(s.best[day] ?? 0, score);
+  s.save();
   window.scrollTo(0, 0);
   const [bh, bl] = quizBack();
-  const msg = score === total ? '완벽해요! 🎉' : score >= total * 0.8 ? '잘했어요!' : '틀린 단어를 한 번 더 봐요.';
+  const msg = score === total ? '완벽해요! 🎉' : score >= total * 0.8 ? '잘했어요!' : `틀린 ${U('을')} 한 번 더 봐요.`;
   app.innerHTML = `
     ${header(bh, bl, '결과')}
     <div class="result">
@@ -353,14 +423,14 @@ function renderResult() {
       <p>${msg}</p>
     </div>
     ${wrongs.length ? `
-      <h2>틀린 단어 <span class="muted small">${wrongs.length}개</span></h2>
+      <h2>틀린 ${D.unit} <span class="muted small">${wrongs.length}개</span></h2>
       <ul class="wlist">${wrongs.map((w) => `<li><b>${esc(w.en)}</b> <span class="p">${esc(posLabel(w.pos))}</span>${random ? ` <span class="dtag">Day ${w.day}</span>` : ''}<div>${esc(w.ko)}</div></li>`).join('')}</ul>
       <button class="btn primary" id="retry">틀린 것만 다시 풀기</button>` : ''}
     <button class="btn" id="review">문제 다시 보기</button>
     <button class="btn${wrongs.length ? '' : ' primary'}" id="again">${random && !retry ? '새 문제로 다시' : '처음부터 다시'}</button>
-    ${day && day < PARTS.length ? `<a class="btn" href="#/day/${day + 1}">다음: Day ${day + 1} ›</a>` : ''}
+    ${day && day < D.parts.length ? `<a class="btn" href="${base()}/day/${day + 1}">다음: Day ${day + 1} ›</a>` : ''}
   `;
-  const again = { words: retry ? list : (day ? PARTS[day - 1] : random ? WORDS : wrongWords()), day, wrongNote: quiz.wrongNote, random, retry };
+  const again = { words: retry ? list : (day ? D.parts[day - 1] : random ? D.words : wrongWords()), day, wrongNote: quiz.wrongNote, random, retry };
   $('#again').addEventListener('click', () => { startQuiz(again); window.scrollTo(0, 0); });
   $('#review').addEventListener('click', () => goQuestion(0));
   if (wrongs.length) $('#retry').addEventListener('click', () => {
@@ -370,18 +440,11 @@ function renderResult() {
 }
 
 // ---------- 시작 ----------
-fetch('words.json')
-  .then((r) => r.json())
-  .then((data) => {
-    WORDS = data.map(([en, pos, ko]) => ({ en, pos, ko }));
-    const n = WORDS.length;
-    PARTS = Array.from({ length: PART_COUNT }, (_, i) =>
-      WORDS.slice(Math.round((i * n) / PART_COUNT), Math.round(((i + 1) * n) / PART_COUNT)));
-    PARTS.forEach((p, i) => p.forEach((w) => (w.day = i + 1)));
-    route();
-  })
+Promise.all(Object.values(DECKS).map((deck) =>
+  fetch(deck.file).then((r) => r.json()).then((data) => setupDeck(deck, data))))
+  .then(route)
   .catch(() => {
-    app.innerHTML = '<p class="empty">단어를 불러오지 못했어요.</p>';
+    app.innerHTML = '<p class="empty">데이터를 불러오지 못했어요.</p>';
   });
 
 if ('serviceWorker' in navigator) {

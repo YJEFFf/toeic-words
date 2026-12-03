@@ -153,3 +153,20 @@ button { font: inherit; color: #111; cursor: pointer; }
 .qnav { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 14px; }
 .qnav .btn { margin: 0; }
 .btn:disabled { color: #ccc; border-color: #eee; background: #fff; }
+
+/* 첫 화면: 덱 고르기 */
+.deck {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 18px;
+  margin-bottom: 12px;
+  border: 1px solid #e5e5e5;
+  border-radius: 16px;
+}
+.deck:active { background: #f4f4f4; }
+.deck .dname { font-size: 20px; font-weight: 700; display: flex; justify-content: space-between; }
+.deck .chev { color: #bbb; font-weight: 400; }
+.deck .ddesc { font-size: 14px; color: #888; }
+.deck .dprog { font-size: 14px; color: #333; margin-top: 8px; }
+.gtag { font-size: 11px; color: #b5651d; margin-left: 6px; border: 1px solid #f0d9c4; border-radius: 4px; padding: 0 4px; }

@@ -1,11 +1,12 @@
 // 오프라인용 캐시 이름
-const CACHE = 'toeic-words-v10';
+const CACHE = 'toeic-words-v11';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
   './words.json',
+  './collocations.json',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
