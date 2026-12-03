@@ -119,7 +119,6 @@ function route() {
   }
   renderHome();
 }
-window.addEventListener('hashchange', route);
 
 const wrongWords = () => D.words.filter((w) => D.store.wrong.has(w.en));
 
@@ -442,7 +441,11 @@ function renderResult() {
 // ---------- 시작 ----------
 Promise.all(Object.values(DECKS).map((deck) =>
   fetch(deck.file).then((r) => r.json()).then((data) => setupDeck(deck, data))))
-  .then(route)
+  .then(() => {
+    // 데이터를 다 받은 뒤에만 화면을 그린다 (그 전에 주소가 바뀌어도 오류 없이 기다림)
+    window.addEventListener('hashchange', route);
+    route();
+  })
   .catch(() => {
     app.innerHTML = '<p class="empty">데이터를 불러오지 못했어요.</p>';
   });

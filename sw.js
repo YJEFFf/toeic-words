@@ -1,5 +1,5 @@
 // 오프라인용 캐시 이름
-const CACHE = 'toeic-words-v11';
+const CACHE = 'toeic-words-v12';
 const ASSETS = [
   './',
   './index.html',
